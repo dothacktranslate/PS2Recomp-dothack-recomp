@@ -8,6 +8,24 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <cstdlib>
+
+namespace
+{
+    // PS2X_TRACE_GIF=1: report GIF tags that write PRIM many times but never
+    // complete a primitive (usually a mis-parsed stream).
+    std::atomic<uint64_t> s_traceGifPrimWrites{0};
+    std::atomic<uint64_t> s_traceGifDraws{0};
+    bool traceGifEnabled()
+    {
+        static const bool enabled = []()
+        {
+            const char *v = std::getenv("PS2X_TRACE_GIF");
+            return v && *v && *v != '0';
+        }();
+        return enabled;
+    }
+}
 #include <sstream>
 
 namespace
@@ -684,6 +702,38 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
             nreg = 16;
 
         recordGifTagDebugEventUnlocked(sizeBytes, nloop, flg, nreg);
+
+        const uint64_t tracePrimBefore = s_traceGifPrimWrites.load(std::memory_order_relaxed);
+        const uint64_t traceDrawBefore = s_traceGifDraws.load(std::memory_order_relaxed);
+        struct TraceGifTagReport
+        {
+            const uint8_t *data;
+            uint32_t sizeBytes;
+            uint64_t tagOffset, tagLo, tagHi, primBefore, drawBefore;
+            ~TraceGifTagReport()
+            {
+                if (!traceGifEnabled())
+                    return;
+                static uint32_t reports = 0u;
+                const uint64_t prims = s_traceGifPrimWrites.load(std::memory_order_relaxed) - primBefore;
+                const uint64_t draws = s_traceGifDraws.load(std::memory_order_relaxed) - drawBefore;
+                if (prims <= 16u || draws != 0u || reports >= 12u)
+                    return;
+                ++reports;
+                std::cerr << "[gif-trace] size=" << sizeBytes << " tagOff=" << tagOffset
+                          << std::hex << " tagLo=0x" << tagLo << " tagHi=0x" << tagHi << std::dec
+                          << " prims=" << prims << " payload:";
+                for (uint64_t i = tagOffset + 16u; i < tagOffset + 16u + 64u && i < sizeBytes; ++i)
+                {
+                    if (((i - tagOffset) & 15u) == 0u)
+                        std::cerr << " |";
+                    char buf[4];
+                    std::snprintf(buf, sizeof(buf), "%02x", data[i]);
+                    std::cerr << buf;
+                }
+                std::cerr << std::endl;
+            }
+        } traceGifTagReport{data, sizeBytes, offset - 16u, tagLo, tagHi, tracePrimBefore, traceDrawBefore};
 
         bool pre = ((tagLo >> 46) & 1) != 0;
         if (pre)
@@ -1519,6 +1569,10 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
         break;
     }
 
+    if (regAddr == GS_REG_PRIM)
+    {
+        s_traceGifPrimWrites.fetch_add(1, std::memory_order_relaxed);
+    }
     recordRegisterDebugEventUnlocked(regAddr, value);
 }
 
@@ -1572,6 +1626,7 @@ void GS::vertexKick(bool drawing)
 
     if (drawing && m_backend)
     {
+        s_traceGifDraws.fetch_add(1, std::memory_order_relaxed);
         GSPrimitiveBatch batch = buildDrawBatch(needed);
         updatePreferredDisplaySourceForDraw(batch);
         m_backend->Submit(batch);

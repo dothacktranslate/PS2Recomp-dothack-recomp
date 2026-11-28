@@ -2210,6 +2210,12 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
             std::sort(times.begin(), times.end(), std::greater<double>());
             return times;
         }();
+        static bool captureEnabled = false;
+        if (!captureEnabled && !dumpTimes.empty())
+        {
+            captureEnabled = true;
+            runtime.gs().setDebugHistoryPaused(false);
+        }
         while (!dumpTimes.empty() && GetTime() >= dumpTimes.back())
         {
             dumpTimes.pop_back();

@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
@@ -1606,7 +1607,7 @@ if (address == 0x10009000u)
                             break;
                         }
 
-                        if (vifChannel)
+                        if (vifChannel && (chcr & 0x40u) != 0u)
                         {
                             // A VIF chain tag's upper quadword holds two embedded vifcodes (for
                             // example STCYCL+UNPACK, or a DIRECT header). Hardware transfers it
@@ -1616,6 +1617,57 @@ if (address == 0x10009000u)
                             // the loop, so no re-translation is needed here.
                             chainBuf.insert(chainBuf.end(),
                                             tagBase + physTag + 8u, tagBase + physTag + 16u);
+                        }
+
+                        if (hasPayload && vifChannel && tagQwc >= 64u)
+                        {
+                            static const bool traceGif = []()
+                            {
+                                const char *v = std::getenv("PS2X_TRACE_GIF");
+                                return v && *v && *v != '0';
+                            }();
+                            static uint32_t fillerTagReports = 0u;
+                            if (traceGif && fillerTagReports < 8u)
+                            {
+                                const bool payloadInSpr = isScratchpad(dataAddr);
+                                uint32_t physData = 0u;
+                                try
+                                {
+                                    physData = translateAddress(dataAddr);
+                                }
+                                catch (...)
+                                {
+                                    physData = 0xFFFFFFFFu;
+                                }
+                                const uint8_t *base = payloadInSpr ? m_scratchpad : m_rdram;
+                                const uint32_t limit = payloadInSpr ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+                                if (physData != 0xFFFFFFFFu && physData + 32u <= limit)
+                                {
+                                    const uint8_t *pd = base + physData;
+                                    bool filler = true;
+                                    for (uint32_t i = 1; i < 32u; ++i)
+                                    {
+                                        if (pd[i] != pd[0])
+                                        {
+                                            filler = false;
+                                            break;
+                                        }
+                                    }
+                                    if (filler)
+                                    {
+                                        ++fillerTagReports;
+                                        uint64_t upper = 0;
+                                        std::memcpy(&upper, tp + 8, sizeof(upper));
+                                        std::cerr << std::hex << "[dma-trace] ch=0x" << channelBase
+                                                  << " chcr=0x" << chcr << " tagAt=0x" << currentTagAddr
+                                                  << " id=" << std::dec << id << " qwc=" << tagQwc
+                                                  << std::hex << " addr=0x" << addr << " data=0x" << dataAddr
+                                                  << " phys=0x" << physData << (payloadInSpr ? "(spr)" : "")
+                                                  << " fill=0x" << static_cast<unsigned>(pd[0])
+                                                  << " vifcodes=0x" << upper << std::dec << std::endl;
+                                    }
+                                }
+                            }
                         }
 
                         if (hasPayload)
@@ -2023,6 +2075,40 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
 {
     if (!data || sizeBytes < 16)
         return;
+
+    {
+        static const bool traceGif = []()
+        {
+            const char *v = std::getenv("PS2X_TRACE_GIF");
+            return v && *v && *v != '0';
+        }();
+        static uint32_t fillerReports = 0u;
+        if (traceGif && fillerReports < 8u && sizeBytes >= 32u)
+        {
+            bool filler = true;
+            for (uint32_t i = 1; i < 32u; ++i)
+            {
+                if (data[i] != data[0])
+                {
+                    filler = false;
+                    break;
+                }
+            }
+            if (filler)
+            {
+                ++fillerReports;
+                std::cerr << "[gif-submit] uniform-byte packet 0x" << std::hex << static_cast<unsigned>(data[0])
+                          << std::dec << " path=" << static_cast<int>(pathId) << " size=" << sizeBytes;
+                if (m_rdram && data >= m_rdram && data < m_rdram + PS2_RAM_SIZE)
+                    std::cerr << std::hex << " rdram=0x" << static_cast<uint32_t>(data - m_rdram) << std::dec;
+                else if (m_scratchpad && data >= m_scratchpad && data < m_scratchpad + PS2_SCRATCHPAD_SIZE)
+                    std::cerr << std::hex << " spr=0x" << static_cast<uint32_t>(data - m_scratchpad) << std::dec;
+                else
+                    std::cerr << " (copied buffer)";
+                std::cerr << std::endl;
+            }
+        }
+    }
 
     if (pathId == GifPathId::Path3)
     {
