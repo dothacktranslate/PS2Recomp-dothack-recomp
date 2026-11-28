@@ -31,18 +31,45 @@ namespace
 {
     constexpr uint8_t kGifFmtImage = 2u;
 
-    uint32_t gifImageQwcFromTag(const uint8_t *data, uint32_t sizeBytes)
+    // Walk every GIF tag in a PATH2 DIRECT/DIRECTHL payload and return how
+    // many IMAGE quadwords of the final tag are still owed by later DIRECTs.
+    // Texture uploads are typically [A+D tag + TRX regs][IMAGE tag][pixels],
+    // so the IMAGE tag is rarely the first one in the payload.
+    uint32_t gifPendingImageQwc(const uint8_t *data, uint32_t sizeBytes)
     {
-        if (!data || sizeBytes < 16u)
+        if (!data)
             return 0u;
 
-        uint64_t tagLo = 0u;
-        std::memcpy(&tagLo, data, sizeof(tagLo));
-        const uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3u);
-        if (flg != kGifFmtImage)
-            return 0u;
+        const uint32_t totalQw = sizeBytes / 16u;
+        uint32_t posQw = 0u;
+        while (posQw < totalQw)
+        {
+            uint64_t tagLo = 0u;
+            std::memcpy(&tagLo, data + static_cast<size_t>(posQw) * 16u, sizeof(tagLo));
+            ++posQw;
 
-        return static_cast<uint32_t>(tagLo & 0x7FFFu);
+            const uint32_t nloop = static_cast<uint32_t>(tagLo & 0x7FFFu);
+            const uint8_t flg = static_cast<uint8_t>((tagLo >> 58) & 0x3u);
+            uint32_t nreg = static_cast<uint32_t>((tagLo >> 60) & 0xFu);
+            if (nreg == 0u)
+                nreg = 16u;
+
+            uint32_t payloadQw = 0u;
+            if (flg == 0u) // PACKED
+                payloadQw = nloop * nreg;
+            else if (flg == 1u) // REGLIST
+                payloadQw = (nloop * nreg + 1u) / 2u;
+            else // IMAGE (2) and DISABLE (3, behaves as IMAGE)
+                payloadQw = nloop;
+
+            const uint32_t availableQw = totalQw - posQw;
+            if (payloadQw > availableQw)
+            {
+                return (flg >= 2u) ? (payloadQw - availableQw) : 0u;
+            }
+            posQw += payloadQw;
+        }
+        return 0u;
     }
 }
 
@@ -501,15 +528,11 @@ std::fprintf(
                 {
                     submitGifPacket(GifPathId::Path2, data + chunkPos, remainingQw * 16, true, directHl);
 
-                    const uint32_t imageQw = gifImageQwcFromTag(data + chunkPos, remainingQw * 16u);
-                    if (imageQw != 0u)
+                    const uint32_t pendingImageQw = gifPendingImageQwc(data + chunkPos, remainingQw * 16u);
+                    if (pendingImageQw != 0u)
                     {
-                        const uint32_t inlineImageQw = remainingQw - 1u;
-                        if (imageQw > inlineImageQw)
-                        {
-                            m_vif1PendingPath2ImageQwc = imageQw - inlineImageQw;
-                            m_vif1PendingPath2DirectHl = directHl;
-                        }
+                        m_vif1PendingPath2ImageQwc = pendingImageQw;
+                        m_vif1PendingPath2DirectHl = directHl;
                     }
                 }
             }
