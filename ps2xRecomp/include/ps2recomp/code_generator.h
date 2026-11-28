@@ -55,6 +55,7 @@ namespace ps2recomp
         void setResumeEntryTargets(const std::unordered_map<uint32_t, std::vector<uint32_t>> &resumeTargetsByOwner);
         void setEmitInstructionComments(bool emitInstructionComments);
         void setReporter(RecompilerReporter *reporter);
+        static std::string sanitizeOverlayName(const std::string &name);
 
         AnalysisResult collectInternalBranchTargets(const Function &function,
                                                   const std::vector<Instruction> &instructions,
@@ -71,6 +72,13 @@ namespace ps2recomp
         bool m_emitInstructionComments = true;
         RecompilerReporter *m_reporter = nullptr;
         std::string m_currentFunctionName;
+        // Overlay mode (see RecompilerConfig::overlayName).
+        std::string m_overlayName;
+        uint32_t m_overlayLoadBase = 0;
+        std::vector<uint8_t> m_overlaySignature;
+
+        bool isOverlay() const { return !m_overlayName.empty(); }
+        std::string overlayNamespace() const { return "ps2_overlay_" + m_overlayName; }
 
         std::string translateInstruction(const Instruction &inst);
         std::string translateInstruction(const Instruction &inst, const MemoryAccessHint &memoryHint);

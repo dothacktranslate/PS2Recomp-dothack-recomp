@@ -41,6 +41,9 @@ namespace ps2recomp
             config.ghidraMapPath = toml::find_or<std::string>(general, "ghidra_output", "");
             config.outputPath = toml::find<std::string>(general, "output");
             config.singleFileOutput = toml::find_or<bool>(general, "single_file_output", false);
+            config.overlayName = toml::find_or<std::string>(general, "overlay_name", "");
+            config.overlaySignatureSize = static_cast<uint32_t>(
+                toml::find_or<int64_t>(general, "overlay_signature_size", config.overlaySignatureSize));
             config.lowMemoryMode = toml::find_or<bool>(general, "low_memory_mode", config.lowMemoryMode);
             const int64_t configuredOutputWorkers = toml::find_or<int64_t>(
                 general,

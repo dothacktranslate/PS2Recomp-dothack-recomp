@@ -189,6 +189,14 @@ namespace ps2recomp
         std::vector<std::string> stubImplementations;
         std::unordered_map<uint32_t, uint32_t> mmioByInstructionAddress;
         std::vector<JumpTable> jumpTables;
+        // When non-empty, the input is a runtime-loaded code overlay. Generated
+        // symbols are placed in namespace ps2_overlay_<overlayName> and the
+        // function table registers itself with the runtime overlay registry
+        // instead of defining the primary g_ps2RecompiledFunctionTable.
+        std::string overlayName;
+        // Number of bytes at the overlay load base used to identify which
+        // overlay image is resident in guest memory.
+        uint32_t overlaySignatureSize = 64;
     };
 
 } // namespace ps2recomp

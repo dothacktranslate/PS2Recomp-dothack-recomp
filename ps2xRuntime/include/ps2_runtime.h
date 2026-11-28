@@ -532,4 +532,29 @@ extern const uint32_t g_ps2RecompiledFunctionTableEnd;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount;
 extern PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[];
 
+// Runtime-loaded code overlays.
+//
+// Some games load several code images into the same EE address range at
+// different times (for example .hack's MWo3 DATA/*.PRG overlays at
+// 0x00400800). ps2xRecomp in overlay mode (`overlay_name` in the TOML)
+// generates one function table per image and registers it here during static
+// initialization. Dispatch to an address outside the primary table selects the
+// image whose `signature` bytes currently match guest memory at `loadBase`.
+struct PS2OverlayImage
+{
+    const char *name = nullptr;
+    uint32_t loadBase = 0;
+    uint32_t tableBase = 0;
+    uint32_t tableEnd = 0;
+    uint32_t slotCount = 0;
+    PS2Runtime::RecompiledFunction *table = nullptr;
+    const uint8_t *signature = nullptr;
+    uint32_t signatureSize = 0;
+};
+
+bool ps2RegisterOverlayImage(const PS2OverlayImage &image);
+// Returns the registered overlay image resident in guest memory that covers
+// `address`, or nullptr.
+const PS2OverlayImage *ps2FindResidentOverlay(const uint8_t *rdram, uint32_t address);
+
 #endif // PS2_RUNTIME_H

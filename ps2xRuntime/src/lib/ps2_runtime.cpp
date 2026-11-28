@@ -1031,6 +1031,86 @@ void PS2Runtime::configureIoPathsFromElf(const std::string &elfPath)
 
 namespace
 {
+    std::vector<PS2OverlayImage> &overlayRegistry()
+    {
+        static std::vector<PS2OverlayImage> registry;
+        return registry;
+    }
+
+    std::atomic<const PS2OverlayImage *> g_lastResidentOverlay{nullptr};
+
+    bool overlaySignatureMatches(const uint8_t *rdram, const PS2OverlayImage &image)
+    {
+        if (!rdram || !image.signature || image.signatureSize == 0u)
+        {
+            return false;
+        }
+        if (image.loadBase > PS2_RAM_SIZE || image.signatureSize > PS2_RAM_SIZE - image.loadBase)
+        {
+            return false;
+        }
+        return std::memcmp(rdram + image.loadBase, image.signature, image.signatureSize) == 0;
+    }
+
+    bool overlayCovers(const PS2OverlayImage &image, uint32_t address)
+    {
+        return address >= image.tableBase && address < image.tableEnd;
+    }
+
+    PS2Runtime::RecompiledFunction overlayFunctionAt(const uint8_t *rdram, uint32_t address)
+    {
+        if ((address & 3u) != 0u)
+        {
+            return nullptr;
+        }
+        const PS2OverlayImage *image = ps2FindResidentOverlay(rdram, address);
+        if (!image)
+        {
+            return nullptr;
+        }
+        const uint32_t slot = (address - image->tableBase) >> 2;
+        return slot < image->slotCount ? image->table[slot] : nullptr;
+    }
+}
+
+bool ps2RegisterOverlayImage(const PS2OverlayImage &image)
+{
+    if (!image.table || image.tableEnd <= image.tableBase || !image.signature || image.signatureSize == 0u)
+    {
+        return false;
+    }
+    overlayRegistry().push_back(image);
+    return true;
+}
+
+const PS2OverlayImage *ps2FindResidentOverlay(const uint8_t *rdram, uint32_t address)
+{
+    const PS2OverlayImage *cached = g_lastResidentOverlay.load(std::memory_order_acquire);
+    if (cached && overlayCovers(*cached, address) && overlaySignatureMatches(rdram, *cached))
+    {
+        return cached;
+    }
+
+    for (const PS2OverlayImage &image : overlayRegistry())
+    {
+        if (&image != cached && overlayCovers(image, address) && overlaySignatureMatches(rdram, image))
+        {
+            if (cached != &image)
+            {
+                std::cerr << "[overlay] resident image '" << (image.name ? image.name : "?")
+                          << "' base=0x" << std::hex << image.loadBase
+                          << " range=[0x" << image.tableBase << ", 0x" << image.tableEnd << ")"
+                          << std::dec << std::endl;
+            }
+            g_lastResidentOverlay.store(&image, std::memory_order_release);
+            return &image;
+        }
+    }
+    return nullptr;
+}
+
+namespace
+{
     bool generatedFunctionTableSlot(uint32_t address, uint32_t &slot)
     {
         if ((address & 3u) != 0u || g_ps2RecompiledFunctionTableSlotCount == 0u)
@@ -1073,7 +1153,11 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
 bool PS2Runtime::hasFunction(uint32_t address) const
 {
     uint32_t slot = 0u;
-    return generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr;
+    if (generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr)
+    {
+        return true;
+    }
+    return overlayFunctionAt(const_cast<PS2Memory &>(m_memory).getRDRAM(), address) != nullptr;
 }
 
 const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
@@ -1107,6 +1191,11 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
         {
             return fn;
         }
+    }
+
+    if (RecompiledFunction overlayFn = overlayFunctionAt(m_memory.getRDRAM(), address))
+    {
+        return overlayFn;
     }
 
     std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address

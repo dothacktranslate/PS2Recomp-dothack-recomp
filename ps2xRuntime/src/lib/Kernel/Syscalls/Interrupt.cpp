@@ -78,7 +78,8 @@ namespace ps2_syscalls
     void WaitVSyncTick(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, int fixedResult)
     {
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
-        ee.waitVSync(ee.currentVSyncTick(), fixedResult);
+        // Used by the sceGsSyncV stub; the original polls INTC_STAT.
+        ee.waitVSync(ee.currentVSyncTick(), fixedResult, {}, true);
     }
 
     void SetVSyncFlag(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

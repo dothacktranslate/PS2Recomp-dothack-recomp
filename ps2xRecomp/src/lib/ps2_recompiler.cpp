@@ -916,6 +916,37 @@ namespace ps2recomp
             m_codeGenerator->setBootstrapInfo(m_bootstrapInfo);
             m_codeGenerator->setConfiguredJumpTables(m_config.jumpTables);
             m_codeGenerator->setEmitInstructionComments(true);
+            if (!m_config.overlayName.empty())
+            {
+                m_codeGenerator->m_overlayName = CodeGenerator::sanitizeOverlayName(m_config.overlayName);
+                uint32_t loadBase = std::numeric_limits<uint32_t>::max();
+                for (const auto &sec : m_sections)
+                {
+                    if (sec.size > 0 && !sec.isBSS && sec.data != nullptr && (sec.isCode || sec.isData) && sec.address != 0 && sec.address < loadBase)
+                    {
+                        loadBase = sec.address;
+                    }
+                }
+                if (loadBase == std::numeric_limits<uint32_t>::max())
+                {
+                    throw std::runtime_error("overlay_name is set but the input has no loadable data section");
+                }
+                m_codeGenerator->m_overlayLoadBase = loadBase;
+                m_codeGenerator->m_overlaySignature.clear();
+                for (uint32_t i = 0; i < m_config.overlaySignatureSize; i += 4)
+                {
+                    const uint32_t word = m_elfParser->readWord(loadBase + i);
+                    for (uint32_t b = 0; b < 4; ++b)
+                    {
+                        m_codeGenerator->m_overlaySignature.push_back(static_cast<uint8_t>(word >> (8u * b)));
+                    }
+                }
+                std::ostringstream msg;
+                msg << "overlay mode: namespace " << m_codeGenerator->overlayNamespace()
+                    << ", load base 0x" << std::hex << loadBase
+                    << ", signature " << std::dec << m_codeGenerator->m_overlaySignature.size() << " bytes";
+                m_reporter.info("overlay", msg.str());
+            }
 
             fs::create_directories(m_config.outputPath);
 
@@ -1695,8 +1726,10 @@ namespace ps2recomp
             ss << "#include <cstdint>\n";
             ss << "#include \"ps2_runtime.h\"\n";
             ss << "#include \"ps2_syscalls.h\"\n\n";
-            // ss << "namespace ps2recomp {\n";
-            // ss << "namespace stubs {\n\n";
+            if (m_codeGenerator->isOverlay())
+            {
+                ss << "namespace " << m_codeGenerator->overlayNamespace() << " {\n\n";
+            }
 
             std::unordered_set<std::string> stubNames;
             for (const auto &function : m_functions)
@@ -1720,8 +1753,10 @@ namespace ps2recomp
                 ss << "void " << generatedName << "(uint8_t* rdram, R5900Context* ctx, PS2Runtime* runtime);\n";
             }
 
-            // ss << "\n} // namespace stubs\n";
-            // ss << "} // namespace ps2recomp\n";
+            if (m_codeGenerator->isOverlay())
+            {
+                ss << "\n} // namespace " << m_codeGenerator->overlayNamespace() << "\n";
+            }
 
             fs::path headerPath = fs::path(m_config.outputPath) / "ps2_recompiled_stubs.h";
             writeToFile(headerPath.string(), ss.str());
@@ -1752,6 +1787,10 @@ namespace ps2recomp
             ss << "#include <cstdint>\n\n";
             ss << "struct R5900Context;\n";
             ss << "class PS2Runtime;\n\n";
+            if (m_codeGenerator->isOverlay())
+            {
+                ss << "namespace " << m_codeGenerator->overlayNamespace() << " {\n\n";
+            }
 
             for (const auto &function : m_functions)
             {
@@ -1765,6 +1804,10 @@ namespace ps2recomp
                 ss << "void " << finalName << "(uint8_t* rdram, R5900Context* ctx, PS2Runtime *runtime);\n";
             }
 
+            if (m_codeGenerator->isOverlay())
+            {
+                ss << "\n} // namespace " << m_codeGenerator->overlayNamespace() << "\n";
+            }
             ss << "\n#endif // PS2_RECOMPILED_FUNCTIONS_H\n";
 
             fs::path headerPath = fs::path(m_config.outputPath) / "ps2_recompiled_functions.h";

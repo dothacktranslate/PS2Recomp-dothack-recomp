@@ -152,6 +152,48 @@ namespace ps2recomp
         ss << "#include \"ps2_recompiled_stubs.h\"//this will give duplicated erros because runtime maybe has it define already, just delete the TODOS ones\n";
         ss << "#include \"ps2_syscalls.h\"\n\n";
 
+        if (cg.isOverlay())
+        {
+            const std::string ns = cg.overlayNamespace();
+            ss << "namespace " << ns << " {\n\n";
+            ss << "static PS2Runtime::RecompiledFunction s_functionTable[" << std::dec << (slotCount == 0u ? 1u : slotCount) << "u] = {};\n\n";
+            ss << "static const uint8_t s_signature[" << std::dec << (cg.m_overlaySignature.empty() ? 1u : cg.m_overlaySignature.size()) << "u] = {";
+            for (size_t i = 0; i < cg.m_overlaySignature.size(); ++i)
+            {
+                if ((i % 16u) == 0u)
+                {
+                    ss << "\n    ";
+                }
+                ss << "0x" << std::hex << static_cast<unsigned>(cg.m_overlaySignature[i]) << std::dec << "u, ";
+            }
+            ss << "\n};\n\n";
+            ss << "namespace {\n";
+            ss << "struct OverlayFunctionTableInitializer {\n";
+            ss << "    OverlayFunctionTableInitializer() {\n";
+            for (const auto &[address, name] : entries)
+            {
+                const uint32_t slot = (address - tableBase) >> 2;
+                ss << "        s_functionTable[" << std::dec << slot << "] = " << name
+                   << "; // 0x" << std::hex << address << std::dec << "\n";
+            }
+            ss << "        PS2OverlayImage image{};\n";
+            ss << "        image.name = \"" << cg.m_overlayName << "\";\n";
+            ss << "        image.loadBase = 0x" << std::hex << cg.m_overlayLoadBase << "u;\n";
+            ss << "        image.tableBase = 0x" << std::hex << tableBase << "u;\n";
+            ss << "        image.tableEnd = 0x" << std::hex << tableEnd << "u;\n";
+            ss << "        image.slotCount = " << std::dec << slotCount << "u;\n";
+            ss << "        image.table = s_functionTable;\n";
+            ss << "        image.signature = s_signature;\n";
+            ss << "        image.signatureSize = " << std::dec << cg.m_overlaySignature.size() << "u;\n";
+            ss << "        ps2RegisterOverlayImage(image);\n";
+            ss << "    }\n";
+            ss << "};\n";
+            ss << "static const OverlayFunctionTableInitializer g_overlayFunctionTableInitializer;\n";
+            ss << "}\n\n";
+            ss << "} // namespace " << ns << "\n";
+            return ss.str();
+        }
+
         ss << "extern const uint32_t g_ps2RecompiledFunctionTableBase = 0x" << std::hex << tableBase << "u;\n";
         ss << "extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x" << std::hex << tableEnd << "u;\n";
         ss << "extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = " << std::dec << slotCount << "u;\n";

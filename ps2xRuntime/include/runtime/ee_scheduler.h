@@ -60,6 +60,10 @@ struct EeVSyncWait
 {
     uint64_t afterTick = 0;
     int fixedResult = -1;
+    // The guest code being replaced polls INTC_STAT in a loop instead of
+    // blocking (libgraph sceGsSyncV -> VSync()). While such a thread waits,
+    // it still owns the CPU: only strictly higher-priority threads may run.
+    bool busyWait = false;
 };
 
 struct EeExternalWait
@@ -331,7 +335,7 @@ public:
     [[nodiscard]] uint64_t currentVSyncTick() const noexcept;
     uint32_t setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_t sp);
 
-    [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {});
+    [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {}, bool busyWait = false);
     void completeVSync(uint64_t tick);
     void completeExternalWait(uint32_t type, uint64_t token, int result);
     [[noreturn]] void waitExternal(EeWaitReason reason, uint32_t type, uint64_t token, std::function<void(R5900Context &)> completion = {});

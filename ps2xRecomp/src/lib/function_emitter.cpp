@@ -54,6 +54,11 @@ namespace ps2recomp
             ss << "#endif\n\n";
         }
 
+        if (cg.isOverlay())
+        {
+            ss << "namespace " << cg.overlayNamespace() << " {\n\n";
+        }
+
         CodeGenerator::AnalysisResult analysisResult = cg.collectInternalBranchTargets(function, instructions);
         std::vector<uint32_t> resumeTargets(analysisResult.resumeEntryPoints.begin(),
                                             analysisResult.resumeEntryPoints.end());
@@ -234,6 +239,10 @@ namespace ps2recomp
         }
 
         ss << "}\n";
+        if (cg.isOverlay())
+        {
+            ss << "\n} // namespace " << cg.overlayNamespace() << "\n";
+        }
         return ss.str();
     }
 }

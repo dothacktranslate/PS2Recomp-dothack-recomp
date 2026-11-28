@@ -1,4 +1,5 @@
 #include "ps2recomp/code_generator.h"
+#include <cctype>
 #include "ps2recomp/control_flow_analyzer.h"
 #include "ps2recomp/Emitters/function_emitter.h"
 #include "ps2recomp/Emitters/function_table_emitter.h"
@@ -176,6 +177,22 @@ namespace ps2recomp
         }
 
         return "";
+    }
+
+    std::string CodeGenerator::sanitizeOverlayName(const std::string &name)
+    {
+        std::string out;
+        out.reserve(name.size());
+        for (char c : name)
+        {
+            const unsigned char uc = static_cast<unsigned char>(c);
+            out.push_back(std::isalnum(uc) ? static_cast<char>(std::tolower(uc)) : '_');
+        }
+        if (out.empty() || std::isdigit(static_cast<unsigned char>(out[0])))
+        {
+            out.insert(out.begin(), 'o');
+        }
+        return out;
     }
 
     std::string CodeGenerator::sanitizeFunctionName(const std::string &name) const

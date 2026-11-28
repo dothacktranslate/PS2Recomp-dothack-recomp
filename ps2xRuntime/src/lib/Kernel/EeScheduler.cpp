@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <iostream>
@@ -1546,17 +1547,50 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
     return previous;
 }
 
-[[noreturn]] void EeScheduler::waitVSync(uint64_t afterTick, int fixedResult, std::function<void(R5900Context &)> completion)
+[[noreturn]] void EeScheduler::waitVSync(uint64_t afterTick, int fixedResult, std::function<void(R5900Context &)> completion, bool busyWait)
 {
     blockCurrent(EeWaitState{
         EeWaitReason::VSync,
-        EeVSyncWait{afterTick, fixedResult},
+        EeVSyncWait{afterTick, fixedResult, busyWait},
         std::move(completion)});
 }
 
 void EeScheduler::completeVSync(uint64_t tick)
 {
     assertExecutor();
+    {
+        // Opt-in diagnostic: PS2X_TRACE_THREADS=1 dumps guest thread state
+        // every 120 VSync ticks (~2 seconds).
+        static const bool traceThreads = []()
+        {
+            const char *v = std::getenv("PS2X_TRACE_THREADS");
+            return v && *v && *v != '0';
+        }();
+        if (traceThreads && (tick % 120u) == 0u)
+        {
+            static const char *kStatus[] = {"Running", "Ready", "Waiting", "WaitingSusp", "Suspended", "Dormant"};
+            static const char *kWait[] = {"-", "Sleep", "Sema", "EventFlag", "VSync", "External", "Mpeg"};
+            std::cerr << "[threads] tick=" << tick << " current=" << m_currentThreadId
+                      << " eeCycle=" << m_eeCycle << "\n";
+            for (const auto &[id, t] : m_threads)
+            {
+                const R5900Context &c = t.activeContext();
+                std::cerr << "  id=" << id
+                          << " status=" << kStatus[static_cast<int>(t.status)]
+                          << " prio=" << t.currentPriority
+                          << " wait=" << kWait[static_cast<int>(t.wait.reason)];
+                if (t.wait.reason == EeWaitReason::Semaphore)
+                {
+                    std::cerr << "(" << std::get<EeSemaphoreWait>(t.wait.payload).id << ")";
+                }
+                std::cerr << std::hex << " entry=0x" << t.entry << " pc=0x" << c.pc
+                          << " ra=0x" << static_cast<uint32_t>(_mm_extract_epi32(c.r[31], 0))
+                          << std::dec << " inv=" << t.invocations.size()
+                          << " wake=" << t.wakeupCount << "\n";
+            }
+            std::cerr.flush();
+        }
+    }
     std::vector<int> completed;
     for (const auto &[id, candidate] : m_threads)
     {
@@ -1834,8 +1868,23 @@ void EeScheduler::removeReady(GuestThread &item)
 
 GuestThread *EeScheduler::selectReady()
 {
-    for (auto &queue : m_readyQueues)
+    // A thread busy-waiting for VSync keeps the CPU from every thread of equal
+    // or lower priority (higher number), exactly like the polling loop it
+    // replaces. Higher-priority threads woken by interrupts may still run.
+    int ceiling = kPriorityCount;
+    for (const auto &[id, candidate] : m_threads)
     {
+        if (candidate.status == EeThreadStatus::Waiting &&
+            candidate.wait.reason == EeWaitReason::VSync &&
+            std::get<EeVSyncWait>(candidate.wait.payload).busyWait)
+        {
+            ceiling = std::min(ceiling, candidate.currentPriority);
+        }
+    }
+
+    for (int priority = 0; priority < ceiling && priority < kPriorityCount; ++priority)
+    {
+        auto &queue = m_readyQueues[static_cast<size_t>(priority)];
         if (queue.empty())
         {
             continue;
