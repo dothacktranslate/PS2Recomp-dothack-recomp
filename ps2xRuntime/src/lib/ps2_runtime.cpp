@@ -20,6 +20,8 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <cstdlib>
+#include <cstdio>
 #include <limits>
 #include <chrono>
 #include <atomic>
@@ -2605,6 +2607,30 @@ void PS2Runtime::run()
             m_debugUiDrawCallback(*this, m_debugUiUserData);
         }
         EndDrawing();
+
+        {
+            // Opt-in development aid: PS2X_SCREENSHOT_DIR=<dir> saves the
+            // presented window every PS2X_SCREENSHOT_INTERVAL seconds
+            // (default 5) as <dir>/shot_<seconds>.png.
+            static const char *shotDir = std::getenv("PS2X_SCREENSHOT_DIR");
+            static const double shotInterval = []()
+            {
+                const char *v = std::getenv("PS2X_SCREENSHOT_INTERVAL");
+                const double parsed = v ? std::atof(v) : 0.0;
+                return parsed > 0.0 ? parsed : 5.0;
+            }();
+            static double nextShot = shotInterval;
+            if (shotDir && *shotDir && GetTime() >= nextShot)
+            {
+                Image shot = LoadImageFromScreen();
+                char shotPath[1024];
+                std::snprintf(shotPath, sizeof(shotPath), "%s/shot_%05d.png", shotDir,
+                              static_cast<int>(GetTime()));
+                ExportImage(shot, shotPath);
+                UnloadImage(shot);
+                nextShot += shotInterval;
+            }
+        }
 
         if (WindowShouldClose())
         {

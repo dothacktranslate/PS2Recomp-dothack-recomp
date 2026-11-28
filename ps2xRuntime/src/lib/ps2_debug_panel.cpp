@@ -1,4 +1,5 @@
 #include "ps2_debug_panel.h"
+#include <cstdlib>
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_log.h"
@@ -2148,6 +2149,10 @@ void PS2DebugPanel::initialize()
     {
         rlImGuiSetup(true);
         m_initialized = true;
+        // Start hidden so the game is visible; F1 toggles the debugger.
+        // PS2X_DEBUG_UI=1 opens it at startup.
+        const char *showDebugUi = std::getenv("PS2X_DEBUG_UI");
+        m_visible = showDebugUi && *showDebugUi && *showDebugUi != '0';
     }
 #endif
 }
@@ -2174,6 +2179,55 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
     if (IsKeyPressed(KEY_F1))
     {
         toggleVisible();
+    }
+
+    {
+        // Opt-in development aid: PS2X_GS_DUMP_AT=<seconds>[,<seconds>...]
+        // writes the GS register/draw history dump (same as "Dump GS TXT")
+        // to ps2_debug_dumps/ at each listed wall-clock time.
+        static std::vector<double> dumpTimes = []()
+        {
+            std::vector<double> times;
+            if (const char *v = std::getenv("PS2X_GS_DUMP_AT"))
+            {
+                std::string spec(v);
+                size_t pos = 0;
+                while (pos < spec.size())
+                {
+                    const size_t comma = spec.find(',', pos);
+                    const std::string item = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                    if (!item.empty())
+                    {
+                        times.push_back(std::atof(item.c_str()));
+                    }
+                    if (comma == std::string::npos)
+                    {
+                        break;
+                    }
+                    pos = comma + 1;
+                }
+            }
+            std::sort(times.begin(), times.end(), std::greater<double>());
+            return times;
+        }();
+        while (!dumpTimes.empty() && GetTime() >= dumpTimes.back())
+        {
+            dumpTimes.pop_back();
+            GSRegisters &regs = runtime.memory().gs();
+            const GSDebugSnapshot gs = runtime.gs().getDebugSnapshot();
+            std::vector<GSDebugHistoryEntry> history = runtime.gs().getDebugHistory();
+            const uint32_t latestFrame = history.empty() ? 0u : history.back().frameIndex;
+            std::string error;
+            const std::filesystem::path dumpPath = makeDebugDumpPath("gs_auto", latestFrame);
+            if (writeGsDebugDump(dumpPath, regs, gs, history, false, false, latestFrame, error))
+            {
+                std::cerr << "[gs-dump] wrote " << dumpPath.string() << std::endl;
+            }
+            else
+            {
+                std::cerr << "[gs-dump] failed: " << error << std::endl;
+            }
+        }
     }
 
     if (!m_visible)

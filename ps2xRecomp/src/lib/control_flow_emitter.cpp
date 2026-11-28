@@ -448,10 +448,16 @@ namespace ps2recomp
         case OPCODE_COP2:
             if (m_branchInst.rs == COP2_BC)
             {
+                // BC2T/BC2F test the COP2 condition line, which on the EE is
+                // "VU0 micro program running" (VPU-STAT.VBS0), not the VU0
+                // MAC/STATUS Z flag. Games spin on `bc2t` after VCALLMS
+                // until VU0 finishes; micro programs complete synchronously
+                // in the runtime, so VBS0 stays clear and the wait falls
+                // through.
                 const uint8_t bcCond = static_cast<uint8_t>(m_branchInst.rt);
                 return (bcCond == COP2_BC_BCF || bcCond == COP2_BC_BCFL)
-                           ? "!(ctx->vu0_status & 0x1)"
-                           : "(ctx->vu0_status & 0x1)";
+                           ? "!(ctx->vu0_vpu_stat & 0x1)"
+                           : "(ctx->vu0_vpu_stat & 0x1)";
             }
             break;
         default:

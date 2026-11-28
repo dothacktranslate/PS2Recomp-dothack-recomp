@@ -1,6 +1,8 @@
 #include "Common.h"
 #include "Pad.h"
 
+#include <chrono>
+
 namespace ps2_stubs
 {
     namespace
@@ -79,6 +81,125 @@ namespace ps2_stubs
             if (pressed)
             {
                 state.buttons = static_cast<uint16_t>(state.buttons & ~mask);
+            }
+        }
+
+        // Opt-in development aid for unattended runs:
+        //   PS2X_PAD_SCRIPT="<seconds>:<button>[+<button>...][:<hold seconds>],..."
+        // e.g. "140:start:0.3,150:cross". Buttons: start select cross circle
+        // square triangle up down left right l1 r1 l2 r2 l3 r3. Hold defaults
+        // to 0.25 s. Times are host wall-clock seconds since window creation.
+        struct PadScriptEvent
+        {
+            double start = 0.0;
+            double end = 0.0;
+            uint16_t mask = 0u;
+        };
+
+        uint16_t padButtonFromName(const std::string &name)
+        {
+            static const std::pair<const char *, uint16_t> kNames[] = {
+                {"start", kPadBtnStart}, {"select", kPadBtnSelect}, {"cross", kPadBtnCross},
+                {"circle", kPadBtnCircle}, {"square", kPadBtnSquare}, {"triangle", kPadBtnTriangle},
+                {"up", kPadBtnUp}, {"down", kPadBtnDown}, {"left", kPadBtnLeft}, {"right", kPadBtnRight},
+                {"l1", kPadBtnL1}, {"r1", kPadBtnR1}, {"l2", kPadBtnL2}, {"r2", kPadBtnR2},
+                {"l3", kPadBtnL3}, {"r3", kPadBtnR3}};
+            for (const auto &[n, mask] : kNames)
+            {
+                if (name == n)
+                {
+                    return mask;
+                }
+            }
+            return 0u;
+        }
+
+        const std::vector<PadScriptEvent> &padScript()
+        {
+            static const std::vector<PadScriptEvent> events = []()
+            {
+                std::vector<PadScriptEvent> out;
+                const char *spec = std::getenv("PS2X_PAD_SCRIPT");
+                if (!spec)
+                {
+                    return out;
+                }
+                std::stringstream all(spec);
+                std::string item;
+                while (std::getline(all, item, ','))
+                {
+                    std::stringstream fields(item);
+                    std::string timeText, buttonsText, holdText;
+                    std::getline(fields, timeText, ':');
+                    std::getline(fields, buttonsText, ':');
+                    std::getline(fields, holdText, ':');
+                    if (timeText.empty() || buttonsText.empty())
+                    {
+                        continue;
+                    }
+                    PadScriptEvent event{};
+                    event.start = std::atof(timeText.c_str());
+                    const double hold = holdText.empty() ? 0.25 : std::atof(holdText.c_str());
+                    event.end = event.start + (hold > 0.0 ? hold : 0.25);
+                    std::stringstream buttons(buttonsText);
+                    std::string button;
+                    while (std::getline(buttons, button, '+'))
+                    {
+                        std::transform(button.begin(), button.end(), button.begin(),
+                                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        event.mask = static_cast<uint16_t>(event.mask | padButtonFromName(button));
+                    }
+                    if (event.mask != 0u)
+                    {
+                        out.push_back(event);
+                    }
+                }
+                return out;
+            }();
+            return events;
+        }
+
+        // Seconds since the first pad read (steady clock; raylib's
+        // GetTime() is owned by the render thread).
+        double padScriptNow()
+        {
+            static const auto processStart = std::chrono::steady_clock::now();
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - processStart).count();
+        }
+
+        void applyPadScript(PadInputState &state)
+        {
+            const auto &events = padScript();
+            static bool reported = false;
+            if (!reported && !events.empty())
+            {
+                reported = true;
+                for (const auto &e : events)
+                {
+                    std::cerr << "[pad-script] event " << e.start << ".." << e.end << " mask=0x" << std::hex << e.mask << std::dec << std::endl;
+                }
+                std::cerr << "[pad-script] " << events.size() << " events, windowReady="
+                          << (IsWindowReady() ? 1 : 0) << " now=" << padScriptNow() << std::endl;
+            }
+            if (events.empty())
+            {
+                return;
+            }
+            const double now = padScriptNow();
+            for (const PadScriptEvent &event : events)
+            {
+                if (now >= event.start && now < event.end)
+                {
+                    setButton(state, event.mask, true);
+                    static double lastLogged = -1.0;
+                    if (event.start != lastLogged)
+                    {
+                        lastLogged = event.start;
+                        std::cerr << "[pad-script] press mask=0x" << std::hex << event.mask << std::dec
+                                  << " at t=" << now << " buttons=0x" << std::hex << state.buttons
+                                  << std::dec << std::endl;
+                    }
+                }
             }
         }
 
@@ -313,6 +434,11 @@ namespace ps2_stubs
                     applyGamepadState(state);
                     applyKeyboardState(state, portState.analogMode);
                 }
+            }
+
+            if (!useOverride)
+            {
+                applyPadScript(state);
             }
 
             fillPadStatus(outData, state, portState);
@@ -641,6 +767,25 @@ namespace ps2_stubs
         {
             setReturnS32(ctx, 0);
             return;
+        }
+
+        {
+            static const bool tracePad = []()
+            {
+                const char *v = std::getenv("PS2X_TRACE_PAD");
+                return v && *v && *v != '0';
+            }();
+            static uint64_t padReads = 0u;
+            static uint16_t lastButtons = 0xFFFFu;
+            ++padReads;
+            const uint16_t buttons = static_cast<uint16_t>(data[2] | (data[3] << 8));
+            if (tracePad && (buttons != lastButtons || (padReads % 600u) == 1u))
+            {
+                std::cerr << "[pad] read#" << padReads << " port=" << port << " buttons=0x" << std::hex
+                          << buttons << std::dec << " id=0x" << std::hex << static_cast<unsigned>(data[1])
+                          << std::dec << std::endl;
+            }
+            lastButtons = buttons;
         }
 
         PS2_IF_AGRESSIVE_LOGS({

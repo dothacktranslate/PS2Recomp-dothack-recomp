@@ -918,9 +918,17 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
 int EeScheduler::createSemaphore(int initCount, int maxCount, uint32_t attr, uint32_t option)
 {
     assertExecutor();
-    if (maxCount <= 0 || initCount < 0 || initCount > maxCount)
+    // Retail games (e.g. .hack//INFECTION's ccPcmSound) create EE semaphores
+    // with max_count = 0 and rely on them working, so the EE kernel does not
+    // reject a non-positive maximum. Treat it as unbounded; positive
+    // maximums keep their overflow check.
+    if (initCount < 0 || (maxCount > 0 && initCount > maxCount))
     {
         return KE_ERROR;
+    }
+    if (maxCount <= 0)
+    {
+        maxCount = std::numeric_limits<int>::max();
     }
     const int id = allocatePositiveId(m_nextSemaphoreId, m_semaphores);
     if (id == 0)
@@ -1012,11 +1020,34 @@ void EeScheduler::waitSemaphore(int id)
     {
         GuestThread *self = currentThread();
         assert(self != nullptr);
+        static uint32_t unknownSemaReports = 0u;
+        if (unknownSemaReports < 16u)
+        {
+            ++unknownSemaReports;
+            std::cerr << "[sema] WaitSema on unknown id=" << id
+                      << " thread=" << self->id
+                      << std::hex << " ra=0x"
+                      << static_cast<uint32_t>(_mm_extract_epi32(self->activeContext().r[31], 0))
+                      << std::dec << std::endl;
+        }
         setReturnS32(&self->activeContext(), KE_UNKNOWN_SEMID);
         return;
     }
     if (object->count != 0)
     {
+        {
+            static const bool traceSema = []()
+            {
+                const char *v = std::getenv("PS2X_TRACE_THREADS");
+                return v && *v && *v != '0';
+            }();
+            static uint64_t fastWaits = 0u;
+            if (traceSema && ((++fastWaits & 0xFFFFFu) == 0u))
+            {
+                std::cerr << "[sema] " << fastWaits << " non-blocking WaitSema calls; last id=" << id
+                          << " count=" << object->count << " thread=" << m_currentThreadId << std::endl;
+            }
+        }
         --object->count;
         GuestThread *self = currentThread();
         assert(self != nullptr);
