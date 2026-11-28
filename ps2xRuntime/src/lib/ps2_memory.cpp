@@ -1512,6 +1512,19 @@ if (address == 0x10009000u)
                         uint32_t id = static_cast<uint32_t>((tag >> 28) & 0x7);
                         const bool irq = ((tag >> 31) & 0x1ull) != 0ull;
                         uint32_t addr = static_cast<uint32_t>((tag >> 32) & 0x7FFFFFFF);
+                        if ((tag >> 63) & 1ull)
+                        {
+                            // ADDR bit 31 (SPR) selects scratchpad memory for the
+                            // payload (REF/REFS/REFE) or next tag (NEXT/CALL).
+                            addr = PS2_SCRATCHPAD_BASE | (addr & (PS2_SCRATCHPAD_SIZE - 1u));
+                            static bool sprTagLogged = false;
+                            if (!sprTagLogged)
+                            {
+                                sprTagLogged = true;
+                                RUNTIME_LOG("[dma] chain tag with SPR address bit: ch=0x" << std::hex << channelBase
+                                            << " addr=0x" << addr << std::dec << std::endl);
+                            }
+                        }
                         lastTagUpper = static_cast<uint32_t>((tag >> 16) & 0xFFFFu);
                         ++tagsProcessed;
 
@@ -1667,6 +1680,55 @@ if (address == 0x10009000u)
                                                   << " vifcodes=0x" << upper << std::dec << std::endl;
                                     }
                                 }
+                            }
+                        }
+
+                        if (vifChannel)
+                        {
+                            // PS2X_TRACE_VIFCODE=0x6c114008: report chain tags carrying that vifcode.
+                            static const uint32_t traceCode = []()
+                            {
+                                const char *v = std::getenv("PS2X_TRACE_VIFCODE");
+                                return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 0u;
+                            }();
+                            static uint32_t traceCodeCount = 0u;
+                            uint32_t codes[2] = {};
+                            std::memcpy(codes, tp + 8, sizeof(codes));
+                            if (traceCode != 0u && traceCodeCount < 30u && hasPayload)
+                            {
+                                const bool pSpr = isScratchpad(dataAddr);
+                                uint32_t pPhys = 0u;
+                                try { pPhys = translateAddress(dataAddr); } catch (...) { pPhys = 0xFFFFFFFFu; }
+                                const uint8_t *pBase = pSpr ? m_scratchpad : m_rdram;
+                                const uint32_t pLim = pSpr ? PS2_SCRATCHPAD_SIZE : PS2_RAM_SIZE;
+                                for (uint32_t off = 0; pPhys != 0xFFFFFFFFu && off + 4u <= tagQwc * 16u && pPhys + off + 4u <= pLim; off += 4u)
+                                {
+                                    uint32_t w;
+                                    std::memcpy(&w, pBase + pPhys + off, 4);
+                                    if (w == traceCode)
+                                    {
+                                        ++traceCodeCount;
+                                        std::cerr << std::hex << "[vifcode-trace] payload tagAt=0x" << currentTagAddr << " id=" << std::dec << id
+                                                  << " qwc=" << tagQwc << std::hex << " data=0x" << dataAddr << " codeAt=0x" << (dataAddr + off)
+                                                  << " next16:";
+                                        for (uint32_t k = 0; k < 4u && pPhys + off + 4u + k * 4u + 4u <= pLim; ++k)
+                                        {
+                                            uint32_t x;
+                                            std::memcpy(&x, pBase + pPhys + off + 4u + k * 4u, 4);
+                                            std::cerr << " " << x;
+                                        }
+                                        std::cerr << std::dec << std::endl;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (traceCode != 0u && traceCodeCount < 30u && (codes[0] == traceCode || codes[1] == traceCode))
+                            {
+                                ++traceCodeCount;
+                                std::cerr << std::hex << "[vifcode-trace] ch=0x" << channelBase << " tagAt=0x" << currentTagAddr
+                                          << " id=" << std::dec << id << " qwc=" << tagQwc << std::hex
+                                          << " addr=0x" << addr << " data=0x" << dataAddr
+                                          << " codes=" << codes[0] << "," << codes[1] << std::dec << std::endl;
                             }
                         }
 

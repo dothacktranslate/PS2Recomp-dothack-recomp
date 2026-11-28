@@ -1,4 +1,5 @@
 // Based on Blackline Interactive implementation
+#include <cstdlib>
 #include "runtime/ps2_memory.h"
 #include <cstring>
 #include <cstdio>
@@ -601,6 +602,29 @@ std::fprintf(
 
             const bool zeroExtend = (imm & 0x4000u) != 0u;
 
+            {
+                // PS2X_TRACE_UNPACK=<qword addr>: log UNPACKs that write that VU1 address.
+                static const int traceAddr = []()
+                {
+                    const char *v = std::getenv("PS2X_TRACE_UNPACK");
+                    return v ? static_cast<int>(std::strtol(v, nullptr, 0)) : -1;
+                }();
+                static uint32_t traceCount = 0u;
+                const uint32_t span = (cl >= wl) ? ((writeVectorCount + wl - 1u) / wl) * cl : writeVectorCount;
+                if (traceAddr >= 0 && traceCount < 40u &&
+                    static_cast<uint32_t>(traceAddr) >= vuAddr && static_cast<uint32_t>(traceAddr) < vuAddr + span)
+                {
+                    ++traceCount;
+                    std::fprintf(stderr,
+                                 "[unpack-trace] cmd=%08x vn=%u vl=%u num=%u addr=0x%03x cl=%u wl=%u m=%d mode=%u mask=%08x tops=0x%x pos=%u size=%u src:",
+                                 cmd, vn, vl, writeVectorCount, vuAddr, cl, wl, maskEnable ? 1 : 0,
+                                 vif1_regs.mode, vif1_regs.mask, vif1_regs.tops, pos, sizeBytes);
+                    for (uint32_t i = 0; i < 96u && pos + i < sizeBytes; ++i)
+                        std::fprintf(stderr, "%s%02x", (i % 16u) == 0u ? " |" : "", data[pos + i]);
+                    std::fprintf(stderr, "\n");
+                }
+            }
+
             if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
             {
                 const uint8_t *srcBase = data + pos;
@@ -729,10 +753,11 @@ std::fprintf(
                         // V4-5: packed color-like format in a single 16-bit value.
                         uint16_t packed = 0;
                         std::memcpy(&packed, srcVec, sizeof(packed));
-                        decompressed[0] = packed & 0x1Fu;
-                        decompressed[1] = (packed >> 5) & 0x1Fu;
-                        decompressed[2] = (packed >> 10) & 0x1Fu;
-                        decompressed[3] = (packed >> 15) & 0x01u;
+                        // Each 5-bit channel lands in the top of an 8-bit lane.
+                        decompressed[0] = (packed & 0x1Fu) << 3;
+                        decompressed[1] = ((packed >> 5) & 0x1Fu) << 3;
+                        decompressed[2] = ((packed >> 10) & 0x1Fu) << 3;
+                        decompressed[3] = ((packed >> 15) & 0x01u) << 7;
                     }
                     else
                     {

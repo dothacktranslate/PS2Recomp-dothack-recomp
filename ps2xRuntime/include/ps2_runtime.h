@@ -147,6 +147,10 @@ struct alignas(16) R5900Context
 
         // Initialize VU0 registers
         vu0_q = 1.0f; // Q register usually initialized to 1.0
+        // VF0 is hardwired to (0,0,0,1). Every context (including each guest
+        // thread's) must see it, or libvu0 code such as sceVu0UnitMatrix and
+        // any "* vf0w" multiply produces zeros.
+        vu0_vf[0] = _mm_set_ps(1.0f, 0.0f, 0.0f, 0.0f);
 
         // Reset COP0 registers
         cop0_random = 47; // Start at maximum value

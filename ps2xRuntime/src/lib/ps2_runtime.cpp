@@ -29,6 +29,91 @@
 #include <unordered_map>
 #include <sstream>
 
+namespace
+{
+    // PS2X_VU1_DUMP_DIR=dir [PS2X_VU1_DUMP_AFTER=seconds] [PS2X_VU1_DUMP_MAX=n]
+    // Writes VU1 code/data memory and registers before and after each MSCAL
+    // (one capture per distinct start PC) for offline microcode analysis.
+    const auto g_vu1DumpProcessStart = std::chrono::steady_clock::now();
+
+    bool vu1DumpShouldCapture(uint32_t startPC)
+    {
+        static const char *dir = std::getenv("PS2X_VU1_DUMP_DIR");
+        if (!dir || !*dir)
+            return false;
+        static const double after = []()
+        {
+            const char *v = std::getenv("PS2X_VU1_DUMP_AFTER");
+            return v ? std::atof(v) : 0.0;
+        }();
+        static const uint32_t maxDumps = []()
+        {
+            const char *v = std::getenv("PS2X_VU1_DUMP_MAX");
+            return v ? static_cast<uint32_t>(std::strtoul(v, nullptr, 0)) : 16u;
+        }();
+        static uint32_t dumps = 0u;
+        static uint64_t calls = 0u;
+        static double lastReport = 0.0;
+        ++calls;
+        static std::unordered_map<uint32_t, uint32_t> seen;
+        if (dumps >= maxDumps)
+            return false;
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_vu1DumpProcessStart).count();
+        if (elapsed - lastReport >= 10.0)
+        {
+            lastReport = elapsed;
+            std::fprintf(stderr, "[vu1-dump] t=%.0fs vu1 starts=%llu\n", elapsed, static_cast<unsigned long long>(calls));
+        }
+        if (elapsed < after)
+            return false;
+        if (seen[startPC]++ != 0u)
+            return false;
+        ++dumps;
+        return true;
+    }
+
+    void vu1DumpWrite(const char *phase, uint32_t startPC, uint32_t top, uint32_t itop,
+                      const uint8_t *code, const uint8_t *data, const VU1State &st)
+    {
+        static const char *dir = std::getenv("PS2X_VU1_DUMP_DIR");
+        static uint32_t serial = 0u;
+        if (std::strcmp(phase, "pre") == 0)
+            ++serial;
+        char base[512];
+        std::snprintf(base, sizeof(base), "%s/vu1_%03u_pc%04x_%s", dir, serial, startPC, phase);
+        {
+            std::ofstream f(std::string(base) + ".data", std::ios::binary);
+            f.write(reinterpret_cast<const char *>(data), PS2_VU1_DATA_SIZE);
+        }
+        if (std::strcmp(phase, "pre") == 0)
+        {
+            std::ofstream f(std::string(base) + ".code", std::ios::binary);
+            f.write(reinterpret_cast<const char *>(code), PS2_VU1_CODE_SIZE);
+        }
+        std::ofstream r(std::string(base) + ".regs");
+        r << "startPC=0x" << std::hex << startPC << " top=0x" << top << " itop=0x" << itop
+          << " endPC=0x" << st.pc << std::dec << " cycles=" << st.cycles << "\n";
+        for (int i = 0; i < 32; ++i)
+        {
+            r << "vf" << i;
+            for (int c = 0; c < 4; ++c)
+            {
+                uint32_t bits;
+                std::memcpy(&bits, &st.vf[i][c], 4);
+                char b[64];
+                std::snprintf(b, sizeof(b), " %08x(%g)", bits, st.vf[i][c]);
+                r << b;
+            }
+            r << "\n";
+        }
+        for (int i = 0; i < 16; ++i)
+            r << "vi" << i << "=" << st.vi[i] << (i % 8 == 7 ? "\n" : " ");
+        r << "acc=" << st.acc[0] << "," << st.acc[1] << "," << st.acc[2] << "," << st.acc[3]
+          << " q=" << st.q << " p=" << st.p << " i=" << st.i << "\n";
+        std::fprintf(stderr, "[vu1-dump] %s\n", base);
+    }
+}
+
 namespace ps2_stubs
 {
     void resetSifState();
@@ -635,9 +720,14 @@ bool PS2Runtime::syncCoreSubsystems()
                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                      m_vu1.state().tBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+                                     const bool dumpThis = vu1DumpShouldCapture(startPC);
+                                     if (dumpThis)
+                                         vu1DumpWrite("pre", startPC, top, itop, m_memory.getVU1Code(), m_memory.getVU1Data(), m_vu1.state());
                                      m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                    m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                    m_gs, &m_memory, startPC, top, itop, 65536);
+                                     if (dumpThis)
+                                         vu1DumpWrite("post", startPC, top, itop, m_memory.getVU1Code(), m_memory.getVU1Data(), m_vu1.state());
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
@@ -653,9 +743,15 @@ bool PS2Runtime::syncCoreSubsystems()
                                          (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
                                      m_vu1.state().tBitEnabled =
                                          (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+                                     const uint32_t resumePC = m_vu1.state().pc | 0x10000u;
+                                     const bool dumpThis = vu1DumpShouldCapture(resumePC);
+                                     if (dumpThis)
+                                         vu1DumpWrite("pre", resumePC, top, itop, m_memory.getVU1Code(), m_memory.getVU1Data(), m_vu1.state());
                                      m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
                                                   m_gs, &m_memory, top, itop, 65536);
+                                     if (dumpThis)
+                                         vu1DumpWrite("post", resumePC, top, itop, m_memory.getVU1Code(), m_memory.getVU1Data(), m_vu1.state());
                                      cpuContext->vu0_vpu_stat =
                                          (cpuContext->vu0_vpu_stat & ~0x0600u) |
                                          (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
