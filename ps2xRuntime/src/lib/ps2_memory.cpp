@@ -2082,6 +2082,35 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
             const char *v = std::getenv("PS2X_TRACE_GIF");
             return v && *v && *v != '0';
         }();
+        static uint64_t pathCounts[4] = {};
+        static uint64_t totalSubmits = 0u;
+        if (traceGif)
+        {
+            const int pathIndex = static_cast<int>(pathId);
+            if (pathIndex >= 0 && pathIndex < 4)
+                ++pathCounts[pathIndex];
+            if ((++totalSubmits % 2000u) == 0u)
+            {
+                std::cerr << "[gif-paths] submits=" << totalSubmits << " path0=" << pathCounts[0]
+                          << " path1=" << pathCounts[1] << " path2=" << pathCounts[2]
+                          << " path3=" << pathCounts[3] << std::endl;
+            }
+        }
+        static uint32_t path1Reports = 0u;
+        if (traceGif && pathId == GifPathId::Path1 && path1Reports < 6u && totalSubmits > 200000u)
+        {
+            ++path1Reports;
+            std::cerr << "[gif-path1] size=" << sizeBytes << " data:";
+            for (uint32_t i = 0; i < sizeBytes && i < 96u; ++i)
+            {
+                if ((i & 15u) == 0u)
+                    std::cerr << " |";
+                char buf[4];
+                std::snprintf(buf, sizeof(buf), "%02x", data[i]);
+                std::cerr << buf;
+            }
+            std::cerr << std::endl;
+        }
         static uint32_t fillerReports = 0u;
         if (traceGif && fillerReports < 8u && sizeBytes >= 32u)
         {
